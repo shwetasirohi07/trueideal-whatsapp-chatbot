@@ -12,6 +12,7 @@ app = FastAPI()
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN")
+TEAM_PHONE = os.getenv("TEAM_PHONE")
 
 client = AzureOpenAI(
     azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
@@ -24,7 +25,48 @@ AZURE_DEPLOYMENT = os.getenv("AZURE_OPENAI_DEPLOYMENT")
 user_sessions = {}
 
 
+def missing_env_vars():
+    required = [
+        "WHATSAPP_TOKEN",
+        "PHONE_NUMBER_ID",
+        "VERIFY_TOKEN",
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_API_VERSION",
+        "AZURE_OPENAI_DEPLOYMENT",
+        "TEAM_PHONE",
+    ]
+    missing = []
+    for name in required:
+        value = (os.getenv(name) or "").strip()
+        if not value or value.startswith("PASTE_"):
+            missing.append(name)
+    return missing
+
+
+@app.on_event("startup")
+async def startup_check():
+    missing = missing_env_vars()
+    if missing:
+        print("Startup warning: missing environment variables:", ", ".join(missing))
+    else:
+        print("Startup check: all required environment variables are present")
+
+
+@app.get("/health")
+async def health_check():
+    missing = missing_env_vars()
+    return {
+        "status": "ok" if not missing else "config_error",
+        "missing_env": missing,
+    }
+
+
 def send_whatsapp_message(to, message):
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+        print("WhatsApp send skipped: missing WHATSAPP_TOKEN or PHONE_NUMBER_ID")
+        return
+
     url = f"https://graph.facebook.com/v20.0/{PHONE_NUMBER_ID}/messages"
 
     headers = {
@@ -39,8 +81,12 @@ def send_whatsapp_message(to, message):
         "text": {"body": message},
     }
 
-    response = requests.post(url, headers=headers, json=data)
-    print(response.status_code, response.text)
+    try:
+        response = requests.post(url, headers=headers, json=data, timeout=30)
+        print("WhatsApp API response:", response.status_code, response.text)
+        response.raise_for_status()
+    except Exception as e:
+        print("WhatsApp send error:", e)
 
 
 def main_menu():
@@ -220,24 +266,39 @@ async def verify_webhook(request: Request):
 
 @app.post("/webhook")
 async def receive_message(request: Request):
-    data = await request.json()
+    try:
+        data = await request.json()
+    except Exception as e:
+        print("Invalid webhook JSON:", e)
+        return {"status": "invalid json"}
+
     print("Incoming:", data)
 
     try:
-        entry = data["entry"][0]
-        changes = entry["changes"][0]
-        value = changes["value"]
+        entry = (data.get("entry") or [{}])[0]
+        changes = (entry.get("changes") or [{}])[0]
+        value = changes.get("value", {})
 
         if "messages" not in value:
             return {"status": "no message"}
 
         message = value["messages"][0]
-        phone = message["from"]
+        phone = message.get("from")
+        msg_type = message.get("type")
 
-        if message["type"] == "text":
-            text = message["text"]["body"]
-            reply = handle_message(phone, text)
-            send_whatsapp_message(phone, reply)
+        if not phone:
+            return {"status": "no sender"}
+
+        if msg_type == "text":
+            text = message.get("text", {}).get("body", "")
+            if text.strip():
+                reply = handle_message(phone, text)
+                send_whatsapp_message(phone, reply)
+        else:
+            send_whatsapp_message(
+                phone,
+                "Thanks for your message. Please send text so I can assist you quickly.",
+            )
 
     except Exception as e:
         print("Webhook error:", e)

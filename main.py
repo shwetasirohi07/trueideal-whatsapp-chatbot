@@ -1,6 +1,7 @@
 import os
 import requests
 from fastapi import FastAPI, Request
+from fastapi.responses import PlainTextResponse
 from dotenv import load_dotenv
 from openai import AzureOpenAI
 
@@ -212,7 +213,7 @@ async def verify_webhook(request: Request):
         params.get("hub.mode") == "subscribe"
         and params.get("hub.verify_token") == VERIFY_TOKEN
     ):
-        return int(params.get("hub.challenge"))
+        return PlainTextResponse(content=params.get("hub.challenge"), status_code=200)
 
     return {"error": "Verification failed"}
 
